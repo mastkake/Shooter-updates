@@ -1,0 +1,29 @@
+{
+  "version": "2.2",
+  "notes": "Premiere Pro compatible MP4 for every download, and automatic updates.",
+  "min_runtime": 1,
+  "update_engine": false,
+  "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
+  "files": [
+    {
+      "name": "shooter.py",
+      "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
+      "sha256": "385942204d82c72416a395f043758383517f80c6abee53324dafb020f89a5399"
+    },
+    {
+      "name": "launch.pyw",
+      "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/launch.pyw",
+      "sha256": "12fa7e7fc77832e8023fc10b7896c68db4b58e07ee0c129eb0026d95b0e9753b"
+    },
+    {
+      "name": "shooter.ico",
+      "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.ico",
+      "sha256": "4dc079295dc352cf7aae298c5b0a7fb30d1329645b1c9f8b7ec908ae71a9f8ed"
+    },
+    {
+      "name": "shooter.png",
+      "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.png",
+      "sha256": "a6d6a60ab50dda1ed1b9c00521c7d055788efc166c9d40ef1ee3b562e2bc6fac"
+    }
+  ]
+}
