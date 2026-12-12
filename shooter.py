@@ -44,7 +44,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.3"
+VERSION = "2.4"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -115,26 +115,103 @@ def _exe(name):
     return name + ".exe" if os.name == "nt" else name
 
 
-def find_ffmpeg():
-    """Return (ffmpeg, ffprobe): local folder -> system PATH -> static-ffmpeg (auto-download)."""
-    here = Path(__file__).resolve().parent
-    for d in [here / "ffmpeg", here / "ffmpeg" / "bin"]:
-        f, p = d / _exe("ffmpeg"), d / _exe("ffprobe")
-        if f.exists() and p.exists():
-            return str(f), str(p)
+def ffmpeg_dirs():
+    """Folders where Shooter keeps its own FFmpeg (bundled by the installer or downloaded once)."""
+    dirs = [APP_DIR / "ffmpeg", APP_DIR.parent / "ffmpeg"]
+    if os.environ.get("LOCALAPPDATA"):
+        dirs.append(Path(os.environ["LOCALAPPDATA"]) / "Shooter" / "ffmpeg")
+    dirs.append(Path.home() / ".shooter" / "ffmpeg")
+    return dirs
+
+
+def ffmpeg_works(path):
+    try:
+        r = subprocess.run([path, "-hide_banner", "-version"], capture_output=True, timeout=30,
+                           creationflags=NO_WINDOW)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def find_ffmpeg(log=None, progress=None):
+    """Return (ffmpeg, ffprobe).
+    Order: Shooter's own copy -> system PATH -> download from Shooter's update server (Windows)
+    -> static-ffmpeg / imageio-ffmpeg fallbacks."""
+    log = log or (lambda m: None)
+    for d in ffmpeg_dirs():
+        for sub in (d, d / "bin"):
+            f, p = sub / _exe("ffmpeg"), sub / _exe("ffprobe")
+            if f.exists() and p.exists() and ffmpeg_works(str(f)):
+                return str(f), str(p)
     f, p = shutil.which("ffmpeg"), shutil.which("ffprobe")
-    if f and p:
+    if f and p and ffmpeg_works(f):
         return f, p
+    if os.name == "nt":
+        try:
+            got = download_ffmpeg(log, progress)
+            if got:
+                return got
+        except Exception as e:
+            log(f"   ↳ FFmpeg download from update server failed: {e}")
     try:  # static-ffmpeg ships ffmpeg + ffprobe (downloaded once on first run)
         from static_ffmpeg import run
         return run.get_or_fetch_platform_executables_else_raise()
-    except Exception:
-        pass
+    except Exception as e:
+        log(f"   ↳ static-ffmpeg failed: {e}")
     try:
         import imageio_ffmpeg
         return imageio_ffmpeg.get_ffmpeg_exe(), None
     except Exception:
         return None, None
+
+
+def download_ffmpeg(log, progress=None):
+    """Download Shooter's FFmpeg package (listed in version.json), verify it and unpack it."""
+    url = update_manifest_url()
+    if not url:
+        return None
+    req = urllib.request.Request(url + ("&" if "?" in url else "?") + f"t={int(time.time())}",
+                                 headers={"User-Agent": f"Shooter/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        man = json.loads(r.read().decode("utf-8"))
+    pkg = (man.get("ffmpeg") or {}).get("win64")
+    if not pkg:
+        return None
+    target = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Shooter" / "ffmpeg"
+    target.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / "ffmpeg-download.zip"
+    log(f"Downloading FFmpeg ({pkg.get('size', 0) / 1048576:.0f} MB, one time only)…")
+    h = hashlib.sha256()
+    req = urllib.request.Request(pkg["url"] + f"?v={int(time.time())}",
+                                 headers={"User-Agent": f"Shooter/{VERSION}", "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as fh:
+        total = int(r.headers.get("Content-Length") or pkg.get("size") or 0)
+        got = 0
+        while True:
+            chunk = r.read(512 * 1024)
+            if not chunk:
+                break
+            fh.write(chunk)
+            h.update(chunk)
+            got += len(chunk)
+            if progress and total:
+                progress(got / total)
+    if h.hexdigest().lower() != str(pkg["sha256"]).lower():
+        tmp.unlink(missing_ok=True)
+        raise ValueError("FFmpeg download was corrupted (checksum mismatch)")
+    import zipfile
+    with zipfile.ZipFile(tmp) as z:
+        for m in z.namelist():  # flat package: never write outside the target folder
+            name = os.path.basename(m)
+            if name:
+                with z.open(m) as src, open(target / name, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+    tmp.unlink(missing_ok=True)
+    f, p = target / "ffmpeg.exe", target / "ffprobe.exe"
+    if f.exists() and p.exists() and ffmpeg_works(str(f)):
+        log("✓ FFmpeg installed.")
+        return str(f), str(p)
+    raise RuntimeError("FFmpeg was downloaded but does not start")
 
 
 def find_js_runtime():
@@ -866,8 +943,11 @@ class App(ctk.CTk):
 
     # ---------- tools ----------
     def setup_tools(self):
-        self.log("Preparing FFmpeg… (the first launch downloads it once, please wait)")
-        self.ffmpeg, self.ffprobe = find_ffmpeg()
+        self.q.put(("tools", "● Preparing FFmpeg…", WARN))
+
+        def ff_progress(f):
+            self.q.put(("tools", f"● Downloading FFmpeg {f * 100:.0f}%  (one time only)", WARN))
+        self.ffmpeg, self.ffprobe = find_ffmpeg(self.log, ff_progress)
         self.js_name, self.js_path = find_js_runtime()
         ok = bool(self.ffmpeg and self.js_name)
         parts = ["FFmpeg ✓" if self.ffmpeg else "FFmpeg ✕",
@@ -875,7 +955,8 @@ class App(ctk.CTk):
                  f"yt-dlp {yt_dlp.version.__version__}"]
         self.q.put(("tools", "● " + "   ".join(parts), SUCCESS if ok else DANGER))
         if not self.ffmpeg:
-            self.log("⚠ FFmpeg not found — run the setup again (needed to merge YouTube video + audio).")
+            self.log("⚠ FFmpeg could not be set up — check your internet and restart Shooter "
+                     "(needed to merge video + audio). Details are above.")
         if not self.js_name:
             self.log("⚠ Deno / Node not found — YouTube may fail. Fix: pip install deno (setup does this).")
         self.tools_ready.set()
@@ -1267,7 +1348,7 @@ class App(ctk.CTk):
         if any(k in m for k in ("login", "cookies", "rate-limit", "private")):
             return "Login required — choose your browser under Login cookies"
         if "ffmpeg" in m or "ffprobe" in m:
-            return "FFmpeg problem — run the setup again"
+            return "FFmpeg is missing — restart Shooter with internet on (it installs automatically)"
         if any(k in m for k in ("javascript", "n challenge", "signature")):
             return "Click “Update engine” at the bottom and restart"
         if "unsupported url" in m:

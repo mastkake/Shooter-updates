@@ -1,6 +1,6 @@
 {
-  "version": "2.3",
-  "notes": "New Shooter logo and icon.",
+  "version": "2.4",
+  "notes": "Fixes 'FFmpeg not installed' errors: Shooter now installs FFmpeg automatically from its own server.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "0ef72cc3ae50ee04a696783e2a865481761b815bdcfbcd37765c151d89008ae7"
+      "sha256": "a3a978738bf7991d9b08338ed18c505329cdc23fdeeabb2a61674ee823732ab7"
     },
     {
       "name": "launch.pyw",
@@ -25,5 +25,12 @@
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.png",
       "sha256": "2a4c4156b68cf3870fc6b4ecf135cf52ef837d332a4134481594a45a60d11be3"
     }
-  ]
+  ],
+  "ffmpeg": {
+    "win64": {
+      "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ffmpeg-win64.zip",
+      "sha256": "c9c57d79fddd76207ac4c0b7e26a64a9eb7f226a0c2309b5851b9c708f354fa7",
+      "size": 52664285
+    }
+  }
 }
