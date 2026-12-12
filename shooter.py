@@ -951,7 +951,9 @@ class App(ctk.CTk):
                     if Path(name).suffix.lower() not in (".py", ".pyw", ".png", ".ico", ".json") or \
                             name.startswith("."):
                         continue  # only Shooter's own app files can be replaced
-                    req = urllib.request.Request(f["url"], headers={"User-Agent": f"Shooter/{VERSION}"})
+                    furl = f["url"] + ("&" if "?" in f["url"] else "?") + f"v={man.get('version')}-{int(time.time())}"
+                    req = urllib.request.Request(furl, headers={"User-Agent": f"Shooter/{VERSION}",
+                                                                "Cache-Control": "no-cache"})
                     with urllib.request.urlopen(req, timeout=60) as r:
                         data = r.read()
                     if hashlib.sha256(data).hexdigest().lower() != str(f["sha256"]).lower():
