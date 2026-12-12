@@ -1,6 +1,6 @@
 {
-  "version": "2.2",
-  "notes": "Premiere Pro compatible MP4 for every download, and automatic updates.",
+  "version": "2.3",
+  "notes": "New Shooter logo and icon.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "385942204d82c72416a395f043758383517f80c6abee53324dafb020f89a5399"
+      "sha256": "4a64a4aa8000db7aa0afc7c015272200175e6ed6c332d488321c566745b16d31"
     },
     {
       "name": "launch.pyw",
@@ -18,12 +18,12 @@
     {
       "name": "shooter.ico",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.ico",
-      "sha256": "4dc079295dc352cf7aae298c5b0a7fb30d1329645b1c9f8b7ec908ae71a9f8ed"
+      "sha256": "1587262616a77c1dd1e6ca97efcb951a0739977c79409b5a2b31b85a96587831"
     },
     {
       "name": "shooter.png",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.png",
-      "sha256": "a6d6a60ab50dda1ed1b9c00521c7d055788efc166c9d40ef1ee3b562e2bc6fac"
+      "sha256": "2a4c4156b68cf3870fc6b4ecf135cf52ef837d332a4134481594a45a60d11be3"
     }
   ]
 }

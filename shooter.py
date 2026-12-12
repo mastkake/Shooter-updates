@@ -44,7 +44,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.2"
+VERSION = "2.3"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -580,7 +580,7 @@ class App(ctk.CTk):
         logo_png = ICON_FILE.with_suffix(".png")
         try:
             from PIL import Image
-            self._logo = ctk.CTkImage(Image.open(logo_png), size=(48, 48))
+            self._logo = ctk.CTkImage(Image.open(logo_png), size=(58, 58))
             ctk.CTkLabel(head, text="", image=self._logo).grid(row=0, column=0, rowspan=2, padx=(0, 14))
         except Exception:
             ctk.CTkLabel(head, text="⬇", width=48, height=48, corner_radius=14, fg_color=ACCENT,
