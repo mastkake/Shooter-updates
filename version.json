@@ -1,6 +1,6 @@
 {
-  "version": "2.5",
-  "notes": "Much faster: skips conversion when the site already has a Premiere-ready version, uses your GPU when conversion is needed, and downloads in bigger parallel chunks. Shows download and convert time for each video.",
+  "version": "2.6",
+  "notes": "Instagram + TikTok together: Shooter downloads the other links first with VPN off, then asks you to turn the VPN on for TikTok and continues automatically. Instagram 'Too Many Requests' errors are retried automatically. New Retry failed button.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "54bfe856d74f8aec4c08db241ecc50bf8a016f540dd8bf50233eebc9d7d4bc56"
+      "sha256": "067dff9d5ead3641055284d7f1d29cf5dbdeaf2196b6a99e1eb1a870b031237d"
     },
     {
       "name": "launch.pyw",

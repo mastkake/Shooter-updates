@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -44,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.5"
+VERSION = "2.6"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -385,10 +386,14 @@ def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
 
 
 def tiktok_reachable(timeout=6) -> bool:
+    """True when TikTok opens = VPN is ON (TikTok is blocked in India without one).
+    HTTPS is used, so an ISP block page can't be mistaken for TikTok."""
     try:
-        req = urllib.request.Request("https://www.tiktok.com/", headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request("https://www.tiktok.com/robots.txt", headers={"User-Agent": BROWSER_UA})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status < 500
+            return r.status < 500 and "tiktok" in r.geturl().lower()
+    except urllib.error.HTTPError as e:
+        return e.code < 500 and "tiktok" in (e.geturl() or "").lower()
     except Exception:
         return False
 
@@ -553,9 +558,11 @@ def badge(master, text, color):
 class Dialog(ctk.CTkToplevel):
     """Modern modal dialog. Returns the key of the clicked button (or None)."""
 
-    def __init__(self, parent, title, icon, heading, message, buttons, accent=ACCENT):
+    def __init__(self, parent, title, icon, heading, message, buttons, accent=ACCENT, watch=None):
         super().__init__(parent)
         self.result = None
+        self._closed = False
+        self._hit = False
         self.title(title)
         self.configure(fg_color=CARD)
         self.resizable(False, False)
@@ -564,6 +571,11 @@ class Dialog(ctk.CTkToplevel):
         ctk.CTkLabel(self, text=heading, font=F(18, "bold"), text_color=TEXT).pack(padx=30)
         ctk.CTkLabel(self, text=message, font=F(13), text_color=MUTED, justify="center",
                      wraplength=440).pack(padx=30, pady=(8, 18))
+        if watch:  # (check_fn, key, text): checks in the background and continues by itself
+            self._watch_lbl = ctk.CTkLabel(self, text="◌  " + watch[2], font=F(12, "bold"), text_color=WARN)
+            self._watch_lbl.pack(pady=(0, 14))
+            threading.Thread(target=self._watch_loop, args=(watch[0],), daemon=True).start()
+            self.after(400, lambda: self._watch_tick(watch[1], 0))
         row = ctk.CTkFrame(self, fg_color="transparent")
         row.pack(padx=24, pady=(0, 22), fill="x")
         for i, (key, label, primary) in enumerate(buttons):
@@ -591,7 +603,31 @@ class Dialog(ctk.CTkToplevel):
         except Exception:
             pass
 
+    def _watch_loop(self, check):
+        while not self._closed:
+            try:
+                if check():
+                    self._hit = True
+                    return
+            except Exception:
+                pass
+            time.sleep(2.5)
+
+    def _watch_tick(self, key, n):
+        if self._closed:
+            return
+        if self._hit:
+            self._watch_lbl.configure(text="✓  Detected — continuing…", text_color=SUCCESS)
+            self.after(700, lambda: self._done(key))
+            return
+        self._watch_lbl.configure(text=self._watch_lbl.cget("text")[:1].translate(
+            str.maketrans("◌◔◑◕", "◔◑◕◌")) + self._watch_lbl.cget("text")[1:])
+        self.after(400, lambda: self._watch_tick(key, n + 1))
+
     def _done(self, key):
+        if self._closed:
+            return
+        self._closed = True
         self.result = key
         self.grab_release()
         self.destroy()
@@ -648,6 +684,8 @@ class DownloadRow(ctk.CTkFrame):
             elif state in ("error", "skipped"):
                 self.pct_lbl.configure(text="✕" if state == "error" else "—")
                 self.status.configure(text_color=DANGER if state == "error" else MUTED)
+            if state not in ("error", "skipped"):
+                self.status.configure(text_color=MUTED)
 
 
 # ----------------------------------------------------------------------------
@@ -832,6 +870,10 @@ class App(ctk.CTk):
                                        font=F(14, "bold"), fg_color=ACCENT, hover_color=ACCENT_HOVER,
                                        command=self.start)
         self.start_btn.pack(side="right", padx=(0, 8))
+        self.retry_btn = ctk.CTkButton(hdr, text="↻  Retry failed", width=130, height=38, corner_radius=10,
+                                       font=F(13, "bold"), fg_color=("#FDF0DC", "#3A2A12"), text_color=WARN,
+                                       hover_color=("#FAE3BE", "#4A3516"), command=self.retry_failed)
+        self.jobs = {}
 
         ov = ctk.CTkFrame(rc, fg_color=CARD_2, corner_radius=12)
         ov.grid(row=1, column=0, sticky="ew", padx=16, pady=(8, 8))
@@ -1174,65 +1216,113 @@ class App(ctk.CTk):
         self.save_cfg()
 
         jobs = [(u, detect_platform(u)) for u in links]
-        n_tik = sum(1 for _, p in jobs if p == "TikTok")
-        skip_tiktok = False
-        if n_tik:
-            ans = Dialog.ask(
-                self, "VPN Required", "🌐", "VPN required for TikTok",
-                f"{n_tik} TikTok link{'s' if n_tik > 1 else ''} detected.\n\n"
-                "TikTok is blocked in India, so please turn ON your VPN before downloading "
-                "(US, Singapore or UK servers work best).",
-                [("cancel", "Cancel", False), ("skip", "Skip TikTok", False), ("all", "VPN is ON — Continue", True)])
-            if ans in (None, "cancel"):
-                return
-            skip_tiktok = ans == "skip"
-
         for w in self.list.winfo_children():
             w.destroy()
         self.rows.clear()
+        self.jobs = {}
         todo = []
         for i, (u, p) in enumerate(jobs):
             row = DownloadRow(self.list, u, p)
             row.grid(row=i, column=0, sticky="ew", padx=6, pady=5)
             self.rows[i] = row
-            if p == "TikTok" and skip_tiktok:
-                row.update_row(status="Skipped — VPN is off", state="skipped")
-            else:
-                todo.append((i, u, p))
+            self.jobs[i] = (u, p)
+            todo.append((i, u, p))
+        self.launch(todo)
+
+    def current_options(self):
+        return dict(folder=self.folder_var.get().strip(), quality=self.quality_var.get(), sub=self.sub_var.get(),
+                    premiere=self.premiere_var.get() and not self.quality_var.get().startswith("Audio"),
+                    browser=self.cookie_var.get(), cfile=self.cookie_file, par=int(self.par_var.get() or 2))
+
+    def launch(self, todo):
+        self.retry_btn.pack_forget()
         self.overall_bar.set(0)
         self.overall_pct.configure(text="0%")
-        if not todo:
-            return
         self.update_overall()
         self.running = True
         self.cancel_flag.clear()
         self.start_btn.configure(state="disabled", text="Downloading…")
         self.stop_btn.configure(state="normal")
-        o = dict(folder=folder, quality=self.quality_var.get(), sub=self.sub_var.get(),
-                 premiere=self.premiere_var.get() and not self.quality_var.get().startswith("Audio"),
-                 browser=self.cookie_var.get(), cfile=self.cookie_file, par=int(self.par_var.get() or 2))
-        threading.Thread(target=self.run_all, args=(todo, o, n_tik > 0 and not skip_tiktok), daemon=True).start()
+        threading.Thread(target=self.run_all, args=(todo, self.current_options()), daemon=True).start()
+
+    def retry_failed(self):
+        if self.running:
+            return
+        todo = [(i, *self.jobs[i]) for i, r in self.rows.items() if r.state in ("error", "skipped") and i in self.jobs]
+        if not todo:
+            return
+        for i, *_ in todo:
+            self.rows[i].update_row(status="Queued for retry", pct=0, state="queued")
+            self.rows[i].pct_lbl.configure(text="0%")
+        self.log(f"↻ Retrying {len(todo)} link{'s' if len(todo) > 1 else ''}…")
+        self.launch(todo)
+
+    def ask_ui(self, *a, **kw):
+        """Show a Dialog from a worker thread and wait for the answer."""
+        box, ev = {}, threading.Event()
+
+        def run():
+            box["r"] = Dialog.ask(self, *a, **kw)
+            ev.set()
+        self.ui(run)
+        ev.wait()
+        return box.get("r")
 
     def stop(self):
         self.cancel_flag.set()
         self.stop_btn.configure(state="disabled")
         self.log("Stopping… (current downloads will be cancelled)")
 
-    def run_all(self, todo, o, check_tiktok):
+    def run_all(self, todo, o):
         if not self.tools_ready.is_set():
             self.log("Waiting for FFmpeg setup to finish…")
             for i, *_ in todo:
                 self.set_row(i, status="Waiting for FFmpeg setup…")
             self.tools_ready.wait()
-        if check_tiktok:
-            self.log("Checking TikTok connection…")
-            self.log("✓ TikTok is reachable." if tiktok_reachable()
-                     else "⚠ Can't reach TikTok — is your VPN really on? Trying anyway…")
-        with ThreadPoolExecutor(max_workers=max(1, min(5, o["par"]))) as ex:
-            ok = sum(1 for r in ex.map(lambda j: self.download_one(*j, o), todo) if r)
+        others = [j for j in todo if j[2] != "TikTok"]
+        tiktok = [j for j in todo if j[2] == "TikTok"]
+        ok = 0
+        if tiktok:
+            for i, *_ in tiktok:
+                self.set_row(i, status="Waiting — TikTok downloads after the other links (needs VPN)")
+        # Phase 1: Instagram & co. Instagram blocks most VPNs (HTTP 429), so VPN should be OFF here.
+        if others:
+            if any(p == "Instagram" for _, _, p in others) and tiktok_reachable():
+                ans = self.ask_ui(
+                    "Turn off VPN", "🔌", "Please turn OFF your VPN",
+                    "Instagram blocks most VPN connections (error 429).\n\n"
+                    + ("Shooter will download your other links first and ask you to turn the VPN "
+                       "back ON for TikTok at the end." if tiktok else "Turn the VPN off to download Instagram."),
+                    [("keep", "Keep VPN on", False), ("go", "Continue", True)],
+                    watch=(lambda: not tiktok_reachable(), "go", "Waiting for VPN to be turned off…"))
+                if ans is None:
+                    self.log("VPN check skipped.")
+            ok += self.run_batch(others, o)
+        # Phase 2: TikTok needs the VPN ON
+        if tiktok and not self.cancel_flag.is_set():
+            if tiktok_reachable():
+                self.log("✓ VPN is on — downloading TikTok.")
+                ok += self.run_batch(tiktok, o)
+            else:
+                ans = self.ask_ui(
+                    "VPN required", "🌐", "Now turn ON your VPN for TikTok",
+                    f"{len(tiktok)} TikTok link{'s' if len(tiktok) > 1 else ''} left. TikTok is blocked in India — "
+                    "turn on your VPN (US, Singapore or UK servers work best). Shooter continues automatically.",
+                    [("skip", "Skip TikTok", False), ("go", "Continue anyway", True)],
+                    watch=(tiktok_reachable, "go", "Waiting for VPN…"))
+                if ans in (None, "skip"):
+                    for i, *_ in tiktok:
+                        self.set_row(i, status="Skipped — VPN was off. Use “Retry failed” after turning it on.",
+                                     state="skipped")
+                else:
+                    ok += self.run_batch(tiktok, o)
         self.q.put(("done", (ok, len(todo))))
 
-    def download_one(self, iid, url, platform, o):
+    def run_batch(self, jobs, o):
+        with ThreadPoolExecutor(max_workers=max(1, min(5, o["par"]))) as ex:
+            return sum(1 for r in ex.map(lambda j: self.download_one(*j, o), jobs) if r)
+
+    def download_one(self, iid, url, platform, o, attempt=0):
         if self.cancel_flag.is_set():
             self.set_row(iid, status="Cancelled", state="skipped")
             return False
@@ -1351,6 +1441,16 @@ class App(ctk.CTk):
                     return True
                 if isinstance(res, str):
                     msg = res
+            if ("429" in msg or "rate-limit" in msg.lower() or "too many requests" in msg.lower()) and attempt < 2:
+                wait = 20 * (attempt + 1)
+                self.log(f"   ↳ {platform} is limiting requests — retrying in {wait}s (attempt {attempt + 2}/3)")
+                for left in range(wait, 0, -1):
+                    if self.cancel_flag.is_set():
+                        self.set_row(iid, status="Cancelled", state="skipped")
+                        return False
+                    self.set_row(iid, status=f"{platform} is busy (429) — retrying in {left}s…", state="processing")
+                    time.sleep(1)
+                return self.download_one(iid, url, platform, o, attempt + 1)
             hint = self.hint_for(msg, platform)
             self.set_row(iid, status="Failed  ·  " + (hint or msg[:90]), state="error")
             self.log(f"✕ [{platform}] {url}\n   {msg[:300]}" + (f"\n   Tip: {hint}" if hint else ""))
@@ -1410,6 +1510,10 @@ class App(ctk.CTk):
     @staticmethod
     def hint_for(msg, platform):
         m = msg.lower()
+        if "429" in m or "too many requests" in m:
+            return ("Instagram blocked this connection (429) — turn OFF your VPN, or choose your browser "
+                    "under Login cookies, then press Retry failed") if platform == "Instagram" else \
+                   "Site is rate-limiting — wait a minute, then press Retry failed"
         if platform == "Snapchat" and ("private" in m or "no public video" in m or "unsupported" in m):
             return "Only public Spotlight / public Story links work (not private snaps or chats)"
         if platform == "TikTok" and any(k in m for k in ("timed out", "unable to download", "connection", "403",
@@ -1435,6 +1539,10 @@ class App(ctk.CTk):
         self.start_btn.configure(state="normal", text="⬇  Download All")
         self.stop_btn.configure(state="disabled")
         self.log(f"——— Finished: {ok} of {total} successful ———")
+        n_fail = sum(1 for r in self.rows.values() if r.state in ("error", "skipped"))
+        if n_fail:
+            self.retry_btn.configure(text=f"↻  Retry failed ({n_fail})")
+            self.retry_btn.pack(side="right", padx=(0, 8))
         if ok:
             ans = Dialog.ask(self, "Done", "✅", "Downloads complete",
                              f"{ok} of {total} video{'s' if total > 1 else ''} downloaded successfully.",
