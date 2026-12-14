@@ -1,6 +1,6 @@
 {
-  "version": "2.4",
-  "notes": "Fixes 'FFmpeg not installed' errors: Shooter now installs FFmpeg automatically from its own server.",
+  "version": "2.5",
+  "notes": "Much faster: skips conversion when the site already has a Premiere-ready version, uses your GPU when conversion is needed, and downloads in bigger parallel chunks. Shows download and convert time for each video.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "a3a978738bf7991d9b08338ed18c505329cdc23fdeeabb2a61674ee823732ab7"
+      "sha256": "54bfe856d74f8aec4c08db241ecc50bf8a016f540dd8bf50233eebc9d7d4bc56"
     },
     {
       "name": "launch.pyw",

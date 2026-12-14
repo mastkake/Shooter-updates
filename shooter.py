@@ -44,7 +44,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.4"
+VERSION = "2.5"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -239,67 +239,94 @@ H264 = "[vcodec^=avc1]"
 AAC = "[acodec^=mp4a]"
 
 
-def build_format(quality: str, platform: str) -> dict:
+def build_format(quality: str, platform: str, premiere: bool = False) -> dict:
     no_wm = "[format_note!*=?atermark]" if platform == "TikTok" else ""
+    # In Premiere mode prefer H.264 + AAC at the same resolution, so most videos need no conversion at all
+    pref = ["vcodec:h264", "acodec:aac"] if premiere else []
     if quality.startswith("Original"):
         return {"format": f"bv*{no_wm}+ba/b{no_wm}/bv*+ba/b",
                 "merge_output_format": "mp4",
-                "format_sort": ["res", "fps", "br", "size"]}
+                "format_sort": ["res", "fps", *pref, "br", "size"]}
     for cap in ("1080", "720"):
         if quality.startswith(cap):
             # res:N uses the shorter side, so vertical Reels/Shorts/TikTok are capped correctly
             return {"format": f"bv*{no_wm}+ba/b{no_wm}/bv*+ba/b",
                     "merge_output_format": "mp4",
-                    "format_sort": [f"res:{cap}", "fps", "br"]}
+                    "format_sort": [f"res:{cap}", "fps", *pref, "br"]}
     # audio
     return {"format": "ba/b",
             "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]}
 
 
 def probe_media(ffprobe, path):
-    """Return (video codec, audio codec, pixel format, duration seconds)."""
+    """Return dict: v, a (codecs), pf (pixel format), dur, w, h, fps."""
+    info = {"v": None, "a": None, "pf": None, "dur": 0.0, "w": 0, "h": 0, "fps": 30.0}
     if not ffprobe:
-        return None, None, None, 0
+        return info
     try:
         out = subprocess.run([ffprobe, "-v", "error", "-show_entries",
-                              "stream=codec_type,codec_name,pix_fmt:format=duration", "-of", "json", path],
+                              "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate:format=duration",
+                              "-of", "json", path],
                              capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60).stdout
         j = json.loads(out)
-        v = a = pf = None
         for st in j.get("streams", []):
-            if st.get("codec_type") == "video" and not v:
-                v, pf = st.get("codec_name"), st.get("pix_fmt")
-            if st.get("codec_type") == "audio" and not a:
-                a = st.get("codec_name")
-        return v, a, pf, float((j.get("format") or {}).get("duration") or 0)
+            if st.get("codec_type") == "video" and not info["v"]:
+                info.update(v=st.get("codec_name"), pf=st.get("pix_fmt"), w=int(st.get("width") or 0),
+                            h=int(st.get("height") or 0))
+                try:
+                    n, d = (st.get("avg_frame_rate") or "30/1").split("/")
+                    info["fps"] = float(n) / float(d) if float(d) else 30.0
+                except Exception:
+                    pass
+            if st.get("codec_type") == "audio" and not info["a"]:
+                info["a"] = st.get("codec_name")
+        info["dur"] = float((j.get("format") or {}).get("duration") or 0)
     except Exception:
-        return None, None, None, 0
+        pass
+    return info
+
+
+# H.264 encoders, fastest first. Hardware ones are tested once on this PC and skipped if unavailable.
+ENCODERS = [
+    ("NVIDIA GPU", "h264_nvenc", lambda br: ["-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", br,
+                                              "-maxrate", br, "-profile:v", "high"]),
+    ("GPU (Media Foundation)", "h264_mf", lambda br: ["-hw_encoding", "1", "-rate_control", "u_vbr",
+                                                      "-b:v", br, "-profile:v", "high"]),
+]
+CPU_ENCODER = ("CPU", "libx264", lambda br: ["-preset", "veryfast", "-crf", "18", "-profile:v", "high"])
+_ENCODER = None
+
+
+def pick_encoder(ffmpeg):
+    """Find the fastest H.264 encoder that really works on this PC (cached)."""
+    global _ENCODER
+    if _ENCODER is None:
+        _ENCODER = CPU_ENCODER
+        for enc in ENCODERS:
+            try:
+                r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                                    "-i", "color=c=black:s=640x360:r=30:d=0.5", "-c:v", enc[1],
+                                    *enc[2]("4M"), "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                                   capture_output=True, timeout=30, creationflags=NO_WINDOW)
+                if r.returncode == 0:
+                    _ENCODER = enc
+                    break
+            except Exception:
+                pass
+    return _ENCODER
+
+
+def target_bitrate(info):
+    """High, edit-friendly bitrate based on resolution and frame rate (e.g. ~16 Mbps for 1080p30)."""
+    px = max(info["w"] * info["h"], 640 * 360)
+    mbps = px * min(max(info["fps"], 24), 60) * 0.26 / 1e6
+    return f"{int(min(max(mbps, 4), 60))}M"
 
 
 PREMIERE_OK_PIX = (None, "yuv420p", "yuvj420p")
 
 
-def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
-    """Make the file import cleanly into Premiere Pro / Vegas / DaVinci / CapCut:
-    H.264 (8-bit 4:2:0) video + AAC audio in an MP4 container.
-    MKV / WebM / VP9 / AV1 / HEVC / Opus are converted; files that are already fine are only re-wrapped."""
-    v, a, pf, dur = probe_media(ffprobe, path)
-    if v is None and a is None:
-        return path
-    video_ok = v == "h264" and pf in PREMIERE_OK_PIX
-    audio_ok = a in (None, "aac")
-    if video_ok and audio_ok and path.lower().endswith(".mp4"):
-        return path
-    out = os.path.splitext(path)[0] + ".premiere.tmp.mp4"
-    what = "re-wrapping to MP4" if video_ok and audio_ok else f"converting {v or '-'} / {a or '-'} → H.264 / AAC"
-    log(f"   ↳ Premiere fix: {what}")
-    vargs = ["-c:v", "copy"] if video_ok else ["-c:v", "libx264", "-preset", "fast", "-crf", "16",
-                                               "-pix_fmt", "yuv420p", "-profile:v", "high"]
-    if v is None:
-        vargs = []
-    aargs = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "320k", "-ar", "48000"]
-    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:v:0?", "-map", "0:a:0?",
-           *vargs, *aargs, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out]
+def _run_ffmpeg(cmd, dur, progress):
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 creationflags=NO_WINDOW)
@@ -311,9 +338,42 @@ def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
                     pass
         err = proc.stderr.read()
         proc.wait()
+        return proc.returncode == 0, err
     except Exception as e:
-        proc, err = None, str(e)
-    if proc and proc.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0:
+        return False, str(e)
+
+
+def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
+    """Make the file import cleanly into Premiere Pro / Vegas / DaVinci / CapCut:
+    H.264 (8-bit 4:2:0) video + AAC audio in an MP4 container.
+    Uses the GPU when possible; files that are already fine are only re-wrapped (seconds)."""
+    info = probe_media(ffprobe, path)
+    v, a, pf, dur = info["v"], info["a"], info["pf"], info["dur"]
+    if v is None and a is None:
+        return path
+    video_ok = v == "h264" and pf in PREMIERE_OK_PIX
+    audio_ok = a in (None, "aac")
+    if video_ok and audio_ok and path.lower().endswith(".mp4"):
+        return path
+    out = os.path.splitext(path)[0] + ".premiere.tmp.mp4"
+    aargs = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "320k", "-ar", "48000"]
+    base = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:v:0?", "-map", "0:a:0?"]
+    tail = [*aargs, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out]
+    if video_ok or v is None:
+        log("   ↳ Premiere fix: re-wrapping to MP4 (no re-encode)" if video_ok else "   ↳ Premiere fix: audio")
+        ok, err = _run_ffmpeg(base + (["-c:v", "copy"] if video_ok else []) + tail, dur, progress)
+    else:
+        encs = [pick_encoder(ffmpeg)]
+        if encs[0] is not CPU_ENCODER:
+            encs.append(CPU_ENCODER)  # if the GPU refuses this file, fall back to the CPU
+        ok, err = False, ""
+        br = target_bitrate(info)
+        for name, codec, opts in encs:
+            log(f"   ↳ Premiere fix: {v} / {a or '-'} → H.264 / AAC  ({name})")
+            ok, err = _run_ffmpeg(base + ["-c:v", codec, *opts(br), "-pix_fmt", "yuv420p"] + tail, dur, progress)
+            if ok:
+                break
+    if ok and os.path.exists(out) and os.path.getsize(out) > 0:
         final = os.path.splitext(path)[0] + ".mp4"
         os.remove(path)
         os.replace(out, final)
@@ -950,7 +1010,10 @@ class App(ctk.CTk):
         self.ffmpeg, self.ffprobe = find_ffmpeg(self.log, ff_progress)
         self.js_name, self.js_path = find_js_runtime()
         ok = bool(self.ffmpeg and self.js_name)
-        parts = ["FFmpeg ✓" if self.ffmpeg else "FFmpeg ✕",
+        enc = pick_encoder(self.ffmpeg)[0] if self.ffmpeg else None
+        if enc:
+            self.log(f"Video conversion will use: {enc}")
+        parts = [(f"FFmpeg ✓ ({'GPU' if enc and enc != 'CPU' else 'CPU'})") if self.ffmpeg else "FFmpeg ✕",
                  f"{self.js_name.title()} ✓" if self.js_name else "Deno ✕",
                  f"yt-dlp {yt_dlp.version.__version__}"]
         self.q.put(("tools", "● " + "   ".join(parts), SUCCESS if ok else DANGER))
@@ -1179,6 +1242,7 @@ class App(ctk.CTk):
         if platform == "Snapchat":
             url = normalize_snapchat(url)
         final_files = []
+        t_start = time.time()
         # A merged video downloads in 2 parts (video + audio): map them onto one 0–100% bar
         st = {"part": 0, "parts": 1, "last": 0.0, "lastpct": -1}
 
@@ -1232,14 +1296,16 @@ class App(ctk.CTk):
             "postprocessor_hooks": [pp_hook],
             "retries": 5,
             "fragment_retries": 10,
-            "concurrent_fragment_downloads": 4,
+            "concurrent_fragment_downloads": 8,   # Instagram / Pinterest / TikTok streams: 8 parts at once
+            "http_chunk_size": 10 * 1024 * 1024,  # 10 MB requests avoid YouTube's per-connection throttling
+            "buffersize": 1024 * 1024,
             "continuedl": True,
             "overwrites": False,
             "fixup": "detect_or_warn",
             "http_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                            "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
         }
-        ydl_opts.update(build_format(o["quality"], platform))
+        ydl_opts.update(build_format(o["quality"], platform, o["premiere"]))
         if self.ffmpeg:
             ydl_opts["ffmpeg_location"] = os.path.dirname(self.ffmpeg) if self.ffprobe else self.ffmpeg
         if self.js_name:
@@ -1260,11 +1326,19 @@ class App(ctk.CTk):
             if not files and info and info.get("id"):  # safety net: find the saved file by its [id]
                 files = [str(f) for f in Path(outdir).glob(f"*[[]{glob_escape(info['id'])}[]].*")
                          if f.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".m4v")]
+            t_dl = time.time()
             if o["premiere"] and self.ffmpeg:
                 self.premiere_fix(iid, files)
+            t_end = time.time()
+            size = sum(os.path.getsize(f) for f in Path(outdir).glob("*") if f.is_file()
+                       and info and info.get("id") and f"[{info['id']}]" in f.name)
+            timing = f"{t_end - t_start:.0f}s"
+            if t_end - t_dl >= 1:
+                timing += f"  (download {t_dl - t_start:.0f}s · convert {t_end - t_dl:.0f}s)"
             title = (info or {}).get("title") or url
-            self.set_row(iid, status=f"Completed  ·  saved to {outdir}", state="done")
-            self.log(f"✓ [{platform}] {title[:90]}")
+            mb = f"{size / 1048576:.1f} MB in " if size else "in "
+            self.set_row(iid, status=f"Completed  ·  {mb}{timing}  ·  saved to {outdir}", state="done")
+            self.log(f"✓ [{platform}] {title[:80]}  —  {mb}{timing}")
             return True
         except yt_dlp.utils.DownloadCancelled:
             self.set_row(iid, status="Cancelled", state="skipped")
