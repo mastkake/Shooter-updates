@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.6"
+VERSION = "2.7"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -240,8 +240,14 @@ H264 = "[vcodec^=avc1]"
 AAC = "[acodec^=mp4a]"
 
 
-def build_format(quality: str, platform: str, premiere: bool = False) -> dict:
+def build_format(quality: str, platform: str, premiere: bool = False, safe: bool = False) -> dict:
     no_wm = "[format_note!*=?atermark]" if platform == "TikTok" else ""
+    if (platform == "Pinterest" or safe) and not quality.startswith("Audio"):
+        # Pinterest also offers a normal single-file MP4 (with sound) — far more reliable than its HLS pieces
+        cap = "1080" if quality.startswith("1080") else "720" if quality.startswith("720") else None
+        sort = ([f"res:{cap}"] if cap else ["res"]) + ["fps", "proto:https", "vcodec:h264", "acodec:aac", "br"]
+        return {"format": "b[protocol^=http][vcodec!=none][acodec!=none]/b[protocol^=http]/bv*+ba/b",
+                "merge_output_format": "mp4", "format_sort": sort}
     # In Premiere mode prefer H.264 + AAC at the same resolution, so most videos need no conversion at all
     pref = ["vcodec:h264", "acodec:aac"] if premiere else []
     if quality.startswith("Original"):
@@ -1386,8 +1392,10 @@ class App(ctk.CTk):
             "postprocessor_hooks": [pp_hook],
             "retries": 5,
             "fragment_retries": 10,
-            "concurrent_fragment_downloads": 8,   # Instagram / Pinterest / TikTok streams: 8 parts at once
-            "http_chunk_size": 10 * 1024 * 1024,  # 10 MB requests avoid YouTube's per-connection throttling
+            # streamed videos come in pieces: several at once is faster, but Pinterest refuses too many
+            "concurrent_fragment_downloads": 1 if o.get("safe") else (2 if platform == "Pinterest" else 6),
+            "skip_unavailable_fragments": not o.get("safe"),
+            "http_chunk_size": None if o.get("safe") else 10 * 1024 * 1024,  # avoids YouTube throttling
             "buffersize": 1024 * 1024,
             "continuedl": True,
             "overwrites": False,
@@ -1395,7 +1403,9 @@ class App(ctk.CTk):
             "http_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                            "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
         }
-        ydl_opts.update(build_format(o["quality"], platform, o["premiere"]))
+        ydl_opts.update(build_format(o["quality"], platform, o["premiere"], o.get("safe", False)))
+        if ydl_opts.get("http_chunk_size") is None:
+            ydl_opts.pop("http_chunk_size", None)
         if self.ffmpeg:
             ydl_opts["ffmpeg_location"] = os.path.dirname(self.ffmpeg) if self.ffprobe else self.ffmpeg
         if self.js_name:
@@ -1441,6 +1451,12 @@ class App(ctk.CTk):
                     return True
                 if isinstance(res, str):
                     msg = res
+            low = msg.lower()
+            if not o.get("safe") and ("file is empty" in low or "fragment" in low or "did not get any data" in low
+                                      or "content too short" in low or "incomplete" in low):
+                self.log(f"   ↳ {platform}: download came back empty — retrying in safe mode (one piece at a time)")
+                self.set_row(iid, status="Retrying in safe mode…", pct=0, state="downloading")
+                return self.download_one(iid, url, platform, dict(o, safe=True), attempt)
             if ("429" in msg or "rate-limit" in msg.lower() or "too many requests" in msg.lower()) and attempt < 2:
                 wait = 20 * (attempt + 1)
                 self.log(f"   ↳ {platform} is limiting requests — retrying in {wait}s (attempt {attempt + 2}/3)")
@@ -1529,6 +1545,8 @@ class App(ctk.CTk):
             return "FFmpeg is missing — restart Shooter with internet on (it installs automatically)"
         if any(k in m for k in ("javascript", "n challenge", "signature")):
             return "Click “Update engine” at the bottom and restart"
+        if "file is empty" in m:
+            return "The site sent an empty video — press Retry failed in a minute, or try 720p quality"
         if "unsupported url" in m:
             return "This link is not supported"
         return ""

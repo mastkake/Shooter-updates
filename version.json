@@ -1,6 +1,6 @@
 {
-  "version": "2.6",
-  "notes": "Instagram + TikTok together: Shooter downloads the other links first with VPN off, then asks you to turn the VPN on for TikTok and continues automatically. Instagram 'Too Many Requests' errors are retried automatically. New Retry failed button.",
+  "version": "2.7",
+  "notes": "Fixes Pinterest 'The downloaded file is empty': Shooter now uses Pinterest's direct MP4 and automatically retries any empty download in safe mode.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "067dff9d5ead3641055284d7f1d29cf5dbdeaf2196b6a99e1eb1a870b031237d"
+      "sha256": "00d20891697d0efaba33033e07abef0d2d469f0cd74b4a59573966816901d0c1"
     },
     {
       "name": "launch.pyw",
