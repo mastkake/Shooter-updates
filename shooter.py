@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.7"
+VERSION = "2.8"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -267,19 +267,19 @@ def build_format(quality: str, platform: str, premiere: bool = False, safe: bool
 
 def probe_media(ffprobe, path):
     """Return dict: v, a (codecs), pf (pixel format), dur, w, h, fps."""
-    info = {"v": None, "a": None, "pf": None, "dur": 0.0, "w": 0, "h": 0, "fps": 30.0}
+    info = {"v": None, "a": None, "pf": None, "dur": 0.0, "w": 0, "h": 0, "fps": 30.0, "vbr": 0, "abr": 0}
     if not ffprobe:
         return info
     try:
         out = subprocess.run([ffprobe, "-v", "error", "-show_entries",
-                              "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate:format=duration",
+                              "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,bit_rate:format=duration,bit_rate,size",
                               "-of", "json", path],
                              capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60).stdout
         j = json.loads(out)
         for st in j.get("streams", []):
             if st.get("codec_type") == "video" and not info["v"]:
                 info.update(v=st.get("codec_name"), pf=st.get("pix_fmt"), w=int(st.get("width") or 0),
-                            h=int(st.get("height") or 0))
+                            h=int(st.get("height") or 0), vbr=int(st.get("bit_rate") or 0))
                 try:
                     n, d = (st.get("avg_frame_rate") or "30/1").split("/")
                     info["fps"] = float(n) / float(d) if float(d) else 30.0
@@ -287,7 +287,14 @@ def probe_media(ffprobe, path):
                     pass
             if st.get("codec_type") == "audio" and not info["a"]:
                 info["a"] = st.get("codec_name")
-        info["dur"] = float((j.get("format") or {}).get("duration") or 0)
+                info["abr"] = int(st.get("bit_rate") or 0)
+        fmt = j.get("format") or {}
+        info["dur"] = float(fmt.get("duration") or 0)
+        if not info["vbr"]:  # WebM/MKV often don't store a per-stream bitrate: use the file's average
+            total = int(fmt.get("bit_rate") or 0)
+            if not total and info["dur"] and fmt.get("size"):
+                total = int(int(fmt["size"]) * 8 / info["dur"])
+            info["vbr"] = max(0, total - (info["abr"] or 128000))
     except Exception:
         pass
     return info
@@ -295,12 +302,14 @@ def probe_media(ffprobe, path):
 
 # H.264 encoders, fastest first. Hardware ones are tested once on this PC and skipped if unavailable.
 ENCODERS = [
-    ("NVIDIA GPU", "h264_nvenc", lambda br: ["-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", br,
-                                              "-maxrate", br, "-profile:v", "high"]),
-    ("GPU (Media Foundation)", "h264_mf", lambda br: ["-hw_encoding", "1", "-rate_control", "u_vbr",
-                                                      "-b:v", br, "-profile:v", "high"]),
+    ("NVIDIA GPU", "h264_nvenc", lambda k: ["-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", f"{k}k",
+                                             "-maxrate", f"{k}k", "-bufsize", f"{k * 2}k",
+                                             "-profile:v", "high"]),
+    ("GPU (Media Foundation)", "h264_mf", lambda k: ["-hw_encoding", "1", "-rate_control", "u_vbr",
+                                                     "-b:v", f"{k}k", "-profile:v", "high"]),
 ]
-CPU_ENCODER = ("CPU", "libx264", lambda br: ["-preset", "veryfast", "-crf", "18", "-profile:v", "high"])
+CPU_ENCODER = ("CPU", "libx264", lambda k: ["-preset", "veryfast", "-crf", "20", "-maxrate", f"{k}k",
+                                            "-bufsize", f"{k * 2}k", "-profile:v", "high"])
 _ENCODER = None
 
 
@@ -313,7 +322,7 @@ def pick_encoder(ffmpeg):
             try:
                 r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                                     "-i", "color=c=black:s=640x360:r=30:d=0.5", "-c:v", enc[1],
-                                    *enc[2]("4M"), "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                                    *enc[2](4000), "-pix_fmt", "yuv420p", "-f", "null", "-"],
                                    capture_output=True, timeout=30, creationflags=NO_WINDOW)
                 if r.returncode == 0:
                     _ENCODER = enc
@@ -324,13 +333,16 @@ def pick_encoder(ffmpeg):
 
 
 def target_bitrate(info):
-    """High, edit-friendly bitrate based on resolution and frame rate (e.g. ~16 Mbps for 1080p30)."""
+    """Bitrate (kbit/s) for the H.264 copy. It follows the SOURCE video: re-encoding can't add quality,
+    so a 2 Mbps Reel stays ~2.5 Mbps instead of ballooning to 10+ Mbps. A little headroom (x1.3) keeps
+    quality when converting from VP9/AV1/HEVC (which are more efficient than H.264)."""
     px = max(info["w"] * info["h"], 640 * 360)
-    mbps = px * min(max(info["fps"], 24), 60) * 0.26 / 1e6
-    return f"{int(min(max(mbps, 4), 60))}M"
-
-
-PREMIERE_OK_PIX = (None, "yuv420p", "yuvj420p")
+    fps = min(max(info["fps"], 24), 60)
+    floor = px * fps * 0.035 / 1000      # ~2.2 Mbps for 1080p30, ~1 Mbps for 720p30
+    ceiling = px * fps * 0.20 / 1000     # ~12 Mbps for 1080p30 (only for very high-bitrate sources)
+    src = info.get("vbr") or 0
+    kbps = src * 1.3 / 1000 if src else px * fps * 0.08 / 1000
+    return int(min(max(kbps, floor), ceiling))
 
 
 def _run_ffmpeg(cmd, dur, progress):
@@ -363,7 +375,7 @@ def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
     if video_ok and audio_ok and path.lower().endswith(".mp4"):
         return path
     out = os.path.splitext(path)[0] + ".premiere.tmp.mp4"
-    aargs = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "320k", "-ar", "48000"]
+    aargs = ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     base = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:v:0?", "-map", "0:a:0?"]
     tail = [*aargs, "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out]
     if video_ok or v is None:
@@ -376,7 +388,8 @@ def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
         ok, err = False, ""
         br = target_bitrate(info)
         for name, codec, opts in encs:
-            log(f"   ↳ Premiere fix: {v} / {a or '-'} → H.264 / AAC  ({name})")
+            log(f"   ↳ Premiere fix: {v} / {a or '-'} → H.264 / AAC  ({name}, ~{br / 1000:.1f} Mbps "
+                f"to match the source)")
             ok, err = _run_ffmpeg(base + ["-c:v", codec, *opts(br), "-pix_fmt", "yuv420p"] + tail, dur, progress)
             if ok:
                 break
