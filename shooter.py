@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.8"
+VERSION = "2.9"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -362,6 +362,9 @@ def _run_ffmpeg(cmd, dur, progress):
         return False, str(e)
 
 
+PREMIERE_OK_PIX = (None, "yuv420p", "yuvj420p")  # 8-bit 4:2:0 — what Premiere imports reliably
+
+
 def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
     """Make the file import cleanly into Premiere Pro / Vegas / DaVinci / CapCut:
     H.264 (8-bit 4:2:0) video + AAC audio in an MP4 container.
@@ -402,6 +405,29 @@ def make_editor_friendly(ffmpeg, ffprobe, path, log, progress=None):
         os.remove(out)
     log("   ↳ Conversion failed, kept the original file. " + (err or "")[-200:])
     return path
+
+
+def keep_original(ffmpeg, ffprobe, path, log):
+    """'Original file' mode: never re-encode. Only re-wraps MKV/WebM into MP4 (stream copy, same size)
+    when the streams fit in MP4. Returns (final path, short codec label, premiere_ready)."""
+    info = probe_media(ffprobe, path)
+    v, a, pf = info["v"], info["a"], info["pf"]
+    ready = (v in (None, "h264") and pf in PREMIERE_OK_PIX and a in (None, "aac"))
+    label = " + ".join(x.upper().replace("H264", "H.264") for x in (v, a) if x) or "unknown"
+    if ffmpeg and not path.lower().endswith(".mp4") and v in (None, "h264", "hevc", "av1", "vp9") \
+            and a in (None, "aac", "mp3", "opus", "alac", "flac"):
+        out = os.path.splitext(path)[0] + ".orig.tmp.mp4"
+        ok, err = _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0",
+                               "-c", "copy", "-movflags", "+faststart", out], 0, None)
+        if ok and os.path.exists(out) and os.path.getsize(out) > 0:
+            final = os.path.splitext(path)[0] + ".mp4"
+            os.remove(path)
+            os.replace(out, final)
+            log("   ↳ Original kept — only re-wrapped into MP4 (no re-encode)")
+            return final, label, ready
+        if os.path.exists(out):
+            os.remove(out)
+    return path, label, ready
 
 
 def tiktok_reachable(timeout=6) -> bool:
@@ -557,6 +583,16 @@ PLATFORM_COLORS = {
 
 def F(size=13, weight="normal", mono=False):
     return ctk.CTkFont(family=MONO_FONT if mono else UI_FONT, size=size, weight=weight)
+
+
+OUTPUTS = {"Premiere-ready": "premiere", "Original file": "original"}
+OUTPUT_LABELS = {v: k for k, v in OUTPUTS.items()}
+OUTPUT_HINTS = {
+    "premiere": "Always H.264 + AAC MP4. Videos in other formats (VP9, AV1, HEVC, MKV) are converted, "
+                "so Premiere never shows a codec error.",
+    "original": "Exact file from the site, same size, never converted. Shooter still picks the H.264 MP4 "
+                "version whenever the site offers one.",
+}
 
 
 class Card(ctk.CTkFrame):
@@ -738,13 +774,15 @@ class App(ctk.CTk):
     def load_cfg():
         cfg = {"folder": str(Path.home() / "Downloads" / "Video Downloads"), "quality": QUALITIES[0],
                "subfolders": True, "cookies_browser": "None", "cookies_file": "", "parallel": 2, "theme": "Dark",
-               "premiere": True}
+               "premiere": True, "output": ""}
         for f in (CONFIG_FILE, OLD_CONFIG_FILE):
             try:
                 cfg.update(json.loads(f.read_text(encoding="utf-8")))
                 break
             except Exception:
                 pass
+        if cfg.get("output") not in ("premiere", "original"):
+            cfg["output"] = "premiere" if cfg.get("premiere", True) else "original"
         if cfg["quality"] not in QUALITIES:
             if str(cfg["quality"]).startswith("Editor"):
                 cfg["premiere"] = True
@@ -753,7 +791,7 @@ class App(ctk.CTk):
 
     def save_cfg(self):
         self.cfg.update(folder=self.folder_var.get(), quality=self.quality_var.get(), subfolders=self.sub_var.get(),
-                        premiere=self.premiere_var.get(),
+                        output=OUTPUTS[self.output_var.get()],
                         cookies_browser=self.cookie_var.get(), cookies_file=self.cookie_file,
                         parallel=int(self.par_var.get()), theme=self.theme_var.get())
         try:
@@ -862,12 +900,20 @@ class App(ctk.CTk):
         self.cookie_btn = self._ghost(g, self._cookie_text(), self.pick_cookie_file, height=32)
         self.cookie_btn.grid(row=3, column=1, sticky="ew", padx=(10, 0), pady=(2, 8))
 
-        self.premiere_var = ctk.BooleanVar(value=self.cfg.get("premiere", True))
-        ctk.CTkSwitch(sc, text="Premiere Pro compatible  (always H.264 + AAC MP4)", variable=self.premiere_var,
-                      font=F(12, "bold"), text_color=TEXT, progress_color=ACCENT) \
-            .grid(row=4, column=0, sticky="w", padx=16, pady=(4, 2))
-        ctk.CTkLabel(sc, text="Converts MKV, WebM, VP9, AV1, HEVC and Opus so editors never show codec errors.",
-                     font=F(11), text_color=MUTED, anchor="w").grid(row=5, column=0, sticky="w", padx=62)
+        outf = ctk.CTkFrame(sc, fg_color="transparent")
+        outf.grid(row=4, column=0, sticky="ew", padx=16, pady=(4, 0))
+        outf.grid_columnconfigure(1, weight=1)
+        self._label(outf, "Output").grid(row=0, column=0, sticky="w", padx=(0, 12))
+        self.output_var = ctk.StringVar(value=OUTPUT_LABELS[self.cfg.get("output", "premiere")])
+        ctk.CTkSegmentedButton(outf, values=list(OUTPUTS), variable=self.output_var, height=32, font=F(12, "bold"),
+                               selected_color=ACCENT, selected_hover_color=ACCENT_HOVER, unselected_color=CARD_2,
+                               unselected_hover_color=BORDER, text_color=TEXT,
+                               command=lambda v: (self.output_hint.configure(text=OUTPUT_HINTS[OUTPUTS[v]]),
+                                                  self.save_cfg())) \
+            .grid(row=0, column=1, sticky="ew")
+        self.output_hint = ctk.CTkLabel(sc, text=OUTPUT_HINTS[self.cfg.get("output", "premiere")], font=F(11),
+                                        text_color=MUTED, anchor="w", justify="left", wraplength=480)
+        self.output_hint.grid(row=5, column=0, sticky="w", padx=16, pady=(4, 0))
         self.sub_var = ctk.BooleanVar(value=self.cfg["subfolders"])
         ctk.CTkSwitch(sc, text="Separate folder for each platform", variable=self.sub_var, font=F(12),
                       text_color=TEXT, progress_color=ACCENT).grid(row=6, column=0, sticky="w", padx=16, pady=(8, 14))
@@ -1250,7 +1296,10 @@ class App(ctk.CTk):
 
     def current_options(self):
         return dict(folder=self.folder_var.get().strip(), quality=self.quality_var.get(), sub=self.sub_var.get(),
-                    premiere=self.premiere_var.get() and not self.quality_var.get().startswith("Audio"),
+                    premiere=OUTPUTS[self.output_var.get()] == "premiere"
+                    and not self.quality_var.get().startswith("Audio"),
+                    original=OUTPUTS[self.output_var.get()] == "original"
+                    and not self.quality_var.get().startswith("Audio"),
                     browser=self.cookie_var.get(), cfile=self.cookie_file, par=int(self.par_var.get() or 2))
 
     def launch(self, todo):
@@ -1416,7 +1465,8 @@ class App(ctk.CTk):
             "http_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                            "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
         }
-        ydl_opts.update(build_format(o["quality"], platform, o["premiere"], o.get("safe", False)))
+        ydl_opts.update(build_format(o["quality"], platform, o["premiere"] or o.get("original", False),
+                                     o.get("safe", False)))
         if ydl_opts.get("http_chunk_size") is None:
             ydl_opts.pop("http_chunk_size", None)
         if self.ffmpeg:
@@ -1440,8 +1490,14 @@ class App(ctk.CTk):
                 files = [str(f) for f in Path(outdir).glob(f"*[[]{glob_escape(info['id'])}[]].*")
                          if f.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".m4v")]
             t_dl = time.time()
+            note = ""
             if o["premiere"] and self.ffmpeg:
                 self.premiere_fix(iid, files)
+            elif o.get("original"):
+                for fp in files:
+                    _, label, ready = keep_original(self.ffmpeg, self.ffprobe, fp, self.log)
+                    note = f"Original · {label}" + ("" if ready else "  (not Premiere-ready — use "
+                                                                         "Premiere-ready to convert)")
             t_end = time.time()
             size = sum(os.path.getsize(f) for f in Path(outdir).glob("*") if f.is_file()
                        and info and info.get("id") and f"[{info['id']}]" in f.name)
@@ -1450,8 +1506,9 @@ class App(ctk.CTk):
                 timing += f"  (download {t_dl - t_start:.0f}s · convert {t_end - t_dl:.0f}s)"
             title = (info or {}).get("title") or url
             mb = f"{size / 1048576:.1f} MB in " if size else "in "
-            self.set_row(iid, status=f"Completed  ·  {mb}{timing}  ·  saved to {outdir}", state="done")
-            self.log(f"✓ [{platform}] {title[:80]}  —  {mb}{timing}")
+            extra = f"  ·  {note}" if note else f"  ·  saved to {outdir}"
+            self.set_row(iid, status=f"Completed  ·  {mb}{timing}{extra}", state="done")
+            self.log(f"✓ [{platform}] {title[:80]}  —  {mb}{timing}" + (f"  —  {note}" if note else ""))
             return True
         except yt_dlp.utils.DownloadCancelled:
             self.set_row(iid, status="Cancelled", state="skipped")

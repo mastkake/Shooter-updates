@@ -1,6 +1,6 @@
 {
-  "version": "2.8",
-  "notes": "Smaller files: Premiere conversion now matches the original video's bitrate (about 1.3x) instead of a fixed high bitrate, so a 1-minute Reel is ~15-20 MB instead of 50-60 MB, with the same visible quality.",
+  "version": "2.9",
+  "notes": "New Output option: 'Original file' downloads the exact file from the site (same size, no conversion, H.264 MP4 whenever available). Also fixes downloads failing after conversion in 2.8.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "9a6e55a4cb4f6d9cd16fc76cf42b52ec16e8c9f137b07aae4800830a031a591a"
+      "sha256": "27b00cc14dc46e13313af5bbd04087a7df5527ef37b4dcc7394eff66162e19c5"
     },
     {
       "name": "launch.pyw",
