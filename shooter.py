@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.9"
+VERSION = "2.10"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -240,8 +240,19 @@ H264 = "[vcodec^=avc1]"
 AAC = "[acodec^=mp4a]"
 
 
-def build_format(quality: str, platform: str, premiere: bool = False, safe: bool = False) -> dict:
+def build_format(quality: str, platform: str, premiere: bool = False, safe: bool = False,
+                 h264_first: bool = False) -> dict:
+    """premiere: prefer H.264/AAC at the same resolution.
+    h264_first ('Original file' mode): H.264/AAC beats a higher resolution, because Premiere can't
+    decode VP9/AV1 (imports as audio only) and this mode never converts."""
     no_wm = "[format_note!*=?atermark]" if platform == "TikTok" else ""
+    if h264_first and not quality.startswith("Audio"):
+        cap = "1080" if quality.startswith("1080") else "720" if quality.startswith("720") else None
+        sort = ["vcodec:h264", "acodec:aac", f"res:{cap}" if cap else "res", "fps", "br", "size"]
+        if platform == "Pinterest" or safe:
+            sort.insert(2, "proto:https")
+        return {"format": f"bv*{no_wm}+ba/b{no_wm}/bv*+ba/b", "merge_output_format": "mp4",
+                "format_sort": sort}
     if (platform == "Pinterest" or safe) and not quality.startswith("Audio"):
         # Pinterest also offers a normal single-file MP4 (with sound) — far more reliable than its HLS pieces
         cap = "1080" if quality.startswith("1080") else "720" if quality.startswith("720") else None
@@ -729,10 +740,11 @@ class DownloadRow(ctk.CTkFrame):
             self.status.configure(text=status)
         if state:
             self.state = state
-            color = {"done": SUCCESS, "error": DANGER, "skipped": MUTED, "processing": WARN}.get(state, ACCENT)
+            color = {"done": SUCCESS, "warn": WARN, "error": DANGER, "skipped": MUTED,
+                     "processing": WARN}.get(state, ACCENT)
             self.bar.configure(progress_color=color)
             self.pct_lbl.configure(text_color=color)
-            if state == "done":
+            if state in ("done", "warn"):
                 self.pct = 1.0
                 self.bar.set(1)
                 self.pct_lbl.configure(text="100%")
@@ -740,7 +752,7 @@ class DownloadRow(ctk.CTkFrame):
                 self.pct_lbl.configure(text="✕" if state == "error" else "—")
                 self.status.configure(text_color=DANGER if state == "error" else MUTED)
             if state not in ("error", "skipped"):
-                self.status.configure(text_color=MUTED)
+                self.status.configure(text_color=WARN if state == "warn" else MUTED)
 
 
 # ----------------------------------------------------------------------------
@@ -1098,9 +1110,9 @@ class App(ctk.CTk):
         active = [r for r in self.rows.values() if r.state != "skipped"]
         if not active:
             return
-        done = sum(1 for r in active if r.state == "done")
+        done = sum(1 for r in active if r.state in ("done", "warn"))
         failed = sum(1 for r in active if r.state == "error")
-        pct = sum(1.0 if r.state in ("done", "error") else r.pct for r in active) / len(active)
+        pct = sum(1.0 if r.state in ("done", "warn", "error") else r.pct for r in active) / len(active)
         self.overall_bar.set(pct)
         self.overall_pct.configure(text=f"{pct * 100:.0f}%")
         txt = f"Overall progress  ·  {done} of {len(active)} completed"
@@ -1316,7 +1328,8 @@ class App(ctk.CTk):
     def retry_failed(self):
         if self.running:
             return
-        todo = [(i, *self.jobs[i]) for i, r in self.rows.items() if r.state in ("error", "skipped") and i in self.jobs]
+        todo = [(i, *self.jobs[i]) for i, r in self.rows.items()
+                if r.state in ("error", "skipped", "warn") and i in self.jobs]
         if not todo:
             return
         for i, *_ in todo:
@@ -1466,7 +1479,7 @@ class App(ctk.CTk):
                                            "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
         }
         ydl_opts.update(build_format(o["quality"], platform, o["premiere"] or o.get("original", False),
-                                     o.get("safe", False)))
+                                     o.get("safe", False), h264_first=o.get("original", False)))
         if ydl_opts.get("http_chunk_size") is None:
             ydl_opts.pop("http_chunk_size", None)
         if self.ffmpeg:
@@ -1490,14 +1503,16 @@ class App(ctk.CTk):
                 files = [str(f) for f in Path(outdir).glob(f"*[[]{glob_escape(info['id'])}[]].*")
                          if f.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".m4v")]
             t_dl = time.time()
-            note = ""
+            note, not_ready = "", False
             if o["premiere"] and self.ffmpeg:
                 self.premiere_fix(iid, files)
             elif o.get("original"):
                 for fp in files:
                     _, label, ready = keep_original(self.ffmpeg, self.ffprobe, fp, self.log)
-                    note = f"Original · {label}" + ("" if ready else "  (not Premiere-ready — use "
-                                                                         "Premiere-ready to convert)")
+                    not_ready = not_ready or not ready
+                    note = (f"Original · {label}" if ready else
+                            f"⚠ {label}: this site has no H.264 version — Premiere will import audio only. "
+                            "Switch Output to Premiere-ready and press Retry.")
             t_end = time.time()
             size = sum(os.path.getsize(f) for f in Path(outdir).glob("*") if f.is_file()
                        and info and info.get("id") and f"[{info['id']}]" in f.name)
@@ -1507,7 +1522,7 @@ class App(ctk.CTk):
             title = (info or {}).get("title") or url
             mb = f"{size / 1048576:.1f} MB in " if size else "in "
             extra = f"  ·  {note}" if note else f"  ·  saved to {outdir}"
-            self.set_row(iid, status=f"Completed  ·  {mb}{timing}{extra}", state="done")
+            self.set_row(iid, status=f"Completed  ·  {mb}{timing}{extra}", state="warn" if not_ready else "done")
             self.log(f"✓ [{platform}] {title[:80]}  —  {mb}{timing}" + (f"  —  {note}" if note else ""))
             return True
         except yt_dlp.utils.DownloadCancelled:
@@ -1627,9 +1642,9 @@ class App(ctk.CTk):
         self.start_btn.configure(state="normal", text="⬇  Download All")
         self.stop_btn.configure(state="disabled")
         self.log(f"——— Finished: {ok} of {total} successful ———")
-        n_fail = sum(1 for r in self.rows.values() if r.state in ("error", "skipped"))
+        n_fail = sum(1 for r in self.rows.values() if r.state in ("error", "skipped", "warn"))
         if n_fail:
-            self.retry_btn.configure(text=f"↻  Retry failed ({n_fail})")
+            self.retry_btn.configure(text=f"↻  Retry ({n_fail})")
             self.retry_btn.pack(side="right", padx=(0, 8))
         if ok:
             ans = Dialog.ask(self, "Done", "✅", "Downloads complete",

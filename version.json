@@ -1,6 +1,6 @@
 {
-  "version": "2.9",
-  "notes": "New Output option: 'Original file' downloads the exact file from the site (same size, no conversion, H.264 MP4 whenever available). Also fixes downloads failing after conversion in 2.8.",
+  "version": "2.10",
+  "notes": "Original file mode now always picks the H.264 version (Premiere shows video, not just audio). If a site has no H.264 at all, the video is marked orange with a tip, and Retry re-downloads it.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "27b00cc14dc46e13313af5bbd04087a7df5527ef37b4dcc7394eff66162e19c5"
+      "sha256": "9d064c5911b2b4bdd9d7a28b0e4889dd67164a4e6c88773360b5a4030197bdd5"
     },
     {
       "name": "launch.pyw",
