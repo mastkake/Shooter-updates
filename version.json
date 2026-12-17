@@ -1,6 +1,6 @@
 {
-  "version": "2.10",
-  "notes": "Original file mode now always picks the H.264 version (Premiere shows video, not just audio). If a site has no H.264 at all, the video is marked orange with a tip, and Retry re-downloads it.",
+  "version": "2.11",
+  "notes": "Clear message for TikTok Mini Drama (shortdrama) links, which are protected and can't be downloaded.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "9d064c5911b2b4bdd9d7a28b0e4889dd67164a4e6c88773360b5a4030197bdd5"
+      "sha256": "77f6fd44a1cf31533247f1b44243e84a68ac277cabe860751febcdf558318bcd"
     },
     {
       "name": "launch.pyw",

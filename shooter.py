@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.10"
+VERSION = "2.11"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -1412,6 +1412,12 @@ class App(ctk.CTk):
         self.set_row(iid, status="Fetching video info…", state="downloading")
         if platform == "Snapchat":
             url = normalize_snapchat(url)
+        if platform == "TikTok" and re.search(r"tiktok\.com/(shortdrama|minis?)/", url, re.I):
+            self.set_row(iid, status="Not supported  ·  TikTok Mini Drama episodes are protected (not normal "
+                                     "TikTok videos) and can't be downloaded", state="error")
+            self.log(f"✕ [TikTok] {url}\n   TikTok Mini Drama episodes play through TikTok's protected drama "
+                     "player, not as normal videos — no downloader can save them.")
+            return False
         final_files = []
         t_start = time.time()
         # A merged video downloads in 2 parts (video + audio): map them onto one 0–100% bar
