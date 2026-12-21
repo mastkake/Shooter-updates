@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.11"
+VERSION = "2.12"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -242,6 +242,15 @@ AAC = "[acodec^=mp4a]"
 
 def build_format(quality: str, platform: str, premiere: bool = False, safe: bool = False,
                  h264_first: bool = False) -> dict:
+    """Always keep the video's ORIGINAL audio language first. YouTube auto-dubs many videos (e.g. Hindi);
+    without this, a dubbed AAC track could win over the original English Opus track."""
+    f = _build_format(quality, platform, premiere, safe, h264_first)
+    f["format_sort"] = ["lang"] + [x for x in f.get("format_sort", []) if x != "lang"]
+    return f
+
+
+def _build_format(quality: str, platform: str, premiere: bool = False, safe: bool = False,
+                  h264_first: bool = False) -> dict:
     """premiere: prefer H.264/AAC at the same resolution.
     h264_first ('Original file' mode): H.264/AAC beats a higher resolution, because Premiere can't
     decode VP9/AV1 (imports as audio only) and this mode never converts."""
@@ -424,6 +433,21 @@ def keep_original(ffmpeg, ffprobe, path, log):
     info = probe_media(ffprobe, path)
     v, a, pf = info["v"], info["a"], info["pf"]
     ready = (v in (None, "h264") and pf in PREMIERE_OK_PIX and a in (None, "aac"))
+    if ffmpeg and v == "h264" and pf in PREMIERE_OK_PIX and a not in (None, "aac"):
+        # video is fine — only the audio (e.g. YouTube's original-language Opus track) is changed to AAC,
+        # the picture is copied untouched
+        out = os.path.splitext(path)[0] + ".orig.tmp.mp4"
+        ok, err = _run_ffmpeg([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:v:0",
+                               "-map", "0:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                               "-movflags", "+faststart", out], 0, None)
+        if ok and os.path.exists(out) and os.path.getsize(out) > 0:
+            final = os.path.splitext(path)[0] + ".mp4"
+            os.remove(path)
+            os.replace(out, final)
+            log(f"   ↳ Original video kept — only the {a} audio was changed to AAC for Premiere")
+            return final, "H.264 + AAC", True
+        if os.path.exists(out):
+            os.remove(out)
     label = " + ".join(x.upper().replace("H264", "H.264") for x in (v, a) if x) or "unknown"
     if ffmpeg and not path.lower().endswith(".mp4") and v in (None, "h264", "hevc", "av1", "vp9") \
             and a in (None, "aac", "mp3", "opus", "alac", "flac"):

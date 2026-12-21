@@ -1,6 +1,6 @@
 {
-  "version": "2.11",
-  "notes": "Clear message for TikTok Mini Drama (shortdrama) links, which are protected and can't be downloaded.",
+  "version": "2.12",
+  "notes": "YouTube videos now always download with their ORIGINAL audio language, not an auto-dubbed track (e.g. Hindi). Original file mode changes only Opus audio to AAC so Premiere plays the sound.",
   "min_runtime": 1,
   "update_engine": false,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
@@ -8,7 +8,7 @@
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "77f6fd44a1cf31533247f1b44243e84a68ac277cabe860751febcdf558318bcd"
+      "sha256": "eed905ee9cc2177368c7526784a1eae1368296736db4d1cf68649187d50469a5"
     },
     {
       "name": "launch.pyw",
