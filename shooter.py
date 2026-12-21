@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.12"
+VERSION = "2.13"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -241,11 +241,15 @@ AAC = "[acodec^=mp4a]"
 
 
 def build_format(quality: str, platform: str, premiere: bool = False, safe: bool = False,
-                 h264_first: bool = False) -> dict:
+                 h264_first: bool = False, audio_lang: str = "") -> dict:
     """Always keep the video's ORIGINAL audio language first. YouTube auto-dubs many videos (e.g. Hindi);
     without this, a dubbed AAC track could win over the original English Opus track."""
     f = _build_format(quality, platform, premiere, safe, h264_first)
     f["format_sort"] = ["lang"] + [x for x in f.get("format_sort", []) if x != "lang"]
+    if audio_lang and platform.startswith("YouTube"):
+        want = f"ba[language^={audio_lang}]"
+        # chosen language first; if the video has no such track, the normal (original-language) choice follows
+        f["format"] = (f"{want}/" if quality.startswith("Audio") else f"bv*+{want}/") + f["format"]
     return f
 
 
@@ -620,6 +624,16 @@ def F(size=13, weight="normal", mono=False):
     return ctk.CTkFont(family=MONO_FONT if mono else UI_FONT, size=size, weight=weight)
 
 
+# Audio languages YouTube offers as dubbed tracks (code = start of yt-dlp's "language" field)
+AUDIO_LANGS = {
+    "Original (as uploaded)": "", "English": "en", "Hindi": "hi", "Bengali": "bn", "Tamil": "ta",
+    "Telugu": "te", "Marathi": "mr", "Gujarati": "gu", "Kannada": "kn", "Malayalam": "ml", "Punjabi": "pa",
+    "Urdu": "ur", "Spanish": "es", "Portuguese": "pt", "French": "fr", "German": "de", "Italian": "it",
+    "Russian": "ru", "Arabic": "ar", "Turkish": "tr", "Indonesian": "id", "Japanese": "ja", "Korean": "ko",
+    "Chinese": "zh", "Thai": "th", "Vietnamese": "vi", "Polish": "pl", "Dutch": "nl",
+}
+LANG_NAMES = {v: k for k, v in AUDIO_LANGS.items() if v}
+
 OUTPUTS = {"Premiere-ready": "premiere", "Original file": "original"}
 OUTPUT_LABELS = {v: k for k, v in OUTPUTS.items()}
 OUTPUT_HINTS = {
@@ -810,7 +824,7 @@ class App(ctk.CTk):
     def load_cfg():
         cfg = {"folder": str(Path.home() / "Downloads" / "Video Downloads"), "quality": QUALITIES[0],
                "subfolders": True, "cookies_browser": "None", "cookies_file": "", "parallel": 2, "theme": "Dark",
-               "premiere": True, "output": ""}
+               "premiere": True, "output": "", "audio_lang": ""}
         for f in (CONFIG_FILE, OLD_CONFIG_FILE):
             try:
                 cfg.update(json.loads(f.read_text(encoding="utf-8")))
@@ -828,6 +842,7 @@ class App(ctk.CTk):
     def save_cfg(self):
         self.cfg.update(folder=self.folder_var.get(), quality=self.quality_var.get(), subfolders=self.sub_var.get(),
                         output=OUTPUTS[self.output_var.get()],
+                        audio_lang=AUDIO_LANGS.get(self.lang_var.get(), ""),
                         cookies_browser=self.cookie_var.get(), cookies_file=self.cookie_file,
                         parallel=int(self.par_var.get()), theme=self.theme_var.get())
         try:
@@ -935,6 +950,14 @@ class App(ctk.CTk):
         self.cookie_file = self.cfg.get("cookies_file", "")
         self.cookie_btn = self._ghost(g, self._cookie_text(), self.pick_cookie_file, height=32)
         self.cookie_btn.grid(row=3, column=1, sticky="ew", padx=(10, 0), pady=(2, 8))
+
+        self._label(g, "Audio language (YouTube)").grid(row=4, column=0, sticky="w")
+        self.lang_var = ctk.StringVar(value=LANG_NAMES.get(self.cfg.get("audio_lang", ""), "Original (as uploaded)"))
+        self._menu(g, self.lang_var, list(AUDIO_LANGS)).grid(row=5, column=0, sticky="ew", pady=(2, 8))
+        ctk.CTkLabel(g, text="Uses YouTube's dubbed track in this language when the video has one. "
+                             "Instagram, TikTok & Pinterest have only the original audio.",
+                     font=F(10), text_color=MUTED, anchor="w", justify="left", wraplength=230) \
+            .grid(row=4, column=1, rowspan=2, sticky="w", padx=(10, 0))
 
         outf = ctk.CTkFrame(sc, fg_color="transparent")
         outf.grid(row=4, column=0, sticky="ew", padx=16, pady=(4, 0))
@@ -1336,7 +1359,8 @@ class App(ctk.CTk):
                     and not self.quality_var.get().startswith("Audio"),
                     original=OUTPUTS[self.output_var.get()] == "original"
                     and not self.quality_var.get().startswith("Audio"),
-                    browser=self.cookie_var.get(), cfile=self.cookie_file, par=int(self.par_var.get() or 2))
+                    browser=self.cookie_var.get(), cfile=self.cookie_file, par=int(self.par_var.get() or 2),
+                    audio_lang=AUDIO_LANGS.get(self.lang_var.get(), ""))
 
     def launch(self, todo):
         self.retry_btn.pack_forget()
@@ -1509,7 +1533,8 @@ class App(ctk.CTk):
                                            "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
         }
         ydl_opts.update(build_format(o["quality"], platform, o["premiere"] or o.get("original", False),
-                                     o.get("safe", False), h264_first=o.get("original", False)))
+                                     o.get("safe", False), h264_first=o.get("original", False),
+                                     audio_lang=o.get("audio_lang", "")))
         if ydl_opts.get("http_chunk_size") is None:
             ydl_opts.pop("http_chunk_size", None)
         if self.ffmpeg:
@@ -1550,6 +1575,15 @@ class App(ctk.CTk):
             if t_end - t_dl >= 1:
                 timing += f"  (download {t_dl - t_start:.0f}s · convert {t_end - t_dl:.0f}s)"
             title = (info or {}).get("title") or url
+            want = o.get("audio_lang", "")
+            if want and platform.startswith("YouTube") and info:
+                got = next((f.get("language") or "" for f in (info.get("requested_formats") or [info])
+                            if f.get("acodec") not in (None, "none")), "") or ""
+                if got.lower().startswith(want):
+                    note = (note + "  ·  " if note else "") + f"Audio: {LANG_NAMES[want]}"
+                else:
+                    note = (note + "  ·  " if note else "") + \
+                        f"No {LANG_NAMES[want]} track on this video — original audio used"
             mb = f"{size / 1048576:.1f} MB in " if size else "in "
             extra = f"  ·  {note}" if note else f"  ·  saved to {outdir}"
             self.set_row(iid, status=f"Completed  ·  {mb}{timing}{extra}", state="warn" if not_ready else "done")
