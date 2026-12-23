@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.14"
+VERSION = "2.15"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -644,6 +644,42 @@ OUTPUT_HINTS = {
 }
 
 
+class Stalled(Exception):
+    def __init__(self, seconds, stage):
+        super().__init__(f"no response for {seconds}s")
+        self.seconds, self.stage = seconds, stage
+
+
+class StageLogger:
+    """Receives yt-dlp's messages: turns them into a short live status and counts as 'activity'."""
+    STAGES = [("sleeping", "Site asked to slow down — waiting"), ("challenge", "Solving YouTube challenge"),
+              ("js ", "Solving YouTube challenge"), ("player", "Loading YouTube player"),
+              ("client config", "Contacting YouTube"), ("api json", "Reading video details"),
+              ("webpage", "Opening the video page"), ("m3u8", "Reading video formats"),
+              ("manifest", "Reading video formats"), ("destination", "Starting download"),
+              ("[merger]", "Merging video + audio"), ("cookies", "Reading login cookies")]
+
+    def __init__(self, st):
+        self.st = st
+
+    def _see(self, msg):
+        self.st["activity"] = time.time()
+        low = str(msg).lower()
+        for key, text in self.STAGES:
+            if key in low:
+                self.st["stage"] = text
+                break
+
+    def debug(self, msg):
+        if not str(msg).startswith("[debug] "):
+            self._see(msg)
+
+    info = warning = debug
+
+    def error(self, msg):
+        self._see(msg)
+
+
 class Card(ctk.CTkFrame):
     def __init__(self, master, **kw):
         kw.setdefault("fg_color", CARD)
@@ -767,7 +803,23 @@ class DownloadRow(ctk.CTkFrame):
     def _short(t, n):
         return t if len(t) <= n else t[: n - 1] + "…"
 
-    def update_row(self, status=None, pct=None, title=None, state=None):
+    def set_busy(self, on):
+        if on == getattr(self, "_busy", False):
+            return
+        self._busy = on
+        if on:
+            self.bar.configure(mode="indeterminate")
+            self.bar.start()
+        else:
+            self.bar.stop()
+            self.bar.configure(mode="determinate")
+            self.bar.set(self.pct)
+
+    def update_row(self, status=None, pct=None, title=None, state=None, busy=None):
+        if busy is not None:
+            self.set_busy(busy)
+        if pct is not None or state in ("done", "warn", "error", "skipped"):
+            self.set_busy(False)
         if title:
             self.title.configure(text=self._short(title, 70))
         if pct is not None:
@@ -1485,11 +1537,15 @@ class App(ctk.CTk):
         final_files = []
         t_start = time.time()
         # A merged video downloads in 2 parts (video + audio): map them onto one 0–100% bar
-        st = {"part": 0, "parts": 1, "last": 0.0, "lastpct": -1}
+        st = {"part": 0, "parts": 1, "last": 0.0, "lastpct": -1, "activity": time.time(),
+              "stage": "Fetching video info", "phase": "fetch"}
+        job_abort = threading.Event()
 
         def hook(d):
-            if self.cancel_flag.is_set():
+            if self.cancel_flag.is_set() or job_abort.is_set():
                 raise yt_dlp.utils.DownloadCancelled("Stopped by user")
+            st["activity"] = time.time()
+            st["phase"] = "download"
             info = d.get("info_dict") or {}
             if not st.get("titled") and info.get("title"):
                 st["titled"] = True
@@ -1533,6 +1589,9 @@ class App(ctk.CTk):
             "quiet": True,
             "no_warnings": True,
             "noprogress": True,
+            "logger": StageLogger(st),          # live "what is it doing" text + watchdog heartbeat
+            "socket_timeout": 20,               # no network request may hang forever
+            "extractor_retries": 2,
             "progress_hooks": [hook],
             "postprocessor_hooks": [pp_hook],
             "retries": 5,
@@ -1565,12 +1624,11 @@ class App(ctk.CTk):
             ydl_opts["extractor_args"] = {"youtube": {"player_client": list(o["yt_clients"])}}
 
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if not final_files and info:
-                    for e in (info.get("entries") or [info]):
-                        if e and e.get("requested_downloads"):
-                            final_files += [r.get("filepath") for r in e["requested_downloads"] if r.get("filepath")]
+            info = self.run_with_watchdog(iid, ydl_opts, url, st, job_abort)
+            if not final_files and info:
+                for e in (info.get("entries") or [info]):
+                    if e and e.get("requested_downloads"):
+                        final_files += [r.get("filepath") for r in e["requested_downloads"] if r.get("filepath")]
             files = [f for f in dict.fromkeys(final_files) if f and os.path.exists(f)]
             if not files and info and info.get("id"):  # safety net: find the saved file by its [id]
                 files = [str(f) for f in Path(outdir).glob(f"*[[]{glob_escape(info['id'])}[]].*")
@@ -1607,6 +1665,15 @@ class App(ctk.CTk):
             self.set_row(iid, status=f"Completed  ·  {mb}{timing}{extra}", state="warn" if not_ready else "done")
             self.log(f"✓ [{platform}] {title[:80]}  —  {mb}{timing}" + (f"  —  {note}" if note else ""))
             return True
+        except Stalled as e:
+            if not o.get("stall_retry"):
+                self.log(f"   ↳ [{platform}] no response for {e.seconds}s while “{e.stage}” — retrying once…")
+                self.set_row(iid, status=f"No response for {e.seconds}s — retrying…", pct=0, state="downloading")
+                return self.download_one(iid, url, platform, dict(o, stall_retry=True), attempt)
+            self.set_row(iid, status=f"Timed out  ·  no response for {e.seconds}s while “{e.stage}”. "
+                                     "Check your internet / VPN and press Retry", state="error")
+            self.log(f"✕ [{platform}] {url}\n   Timed out: no response for {e.seconds}s while “{e.stage}”.")
+            return False
         except yt_dlp.utils.DownloadCancelled:
             self.set_row(iid, status="Cancelled", state="skipped")
             return False
@@ -1647,6 +1714,47 @@ class App(ctk.CTk):
             self.set_row(iid, status="Failed  ·  " + (hint or msg[:90]), state="error")
             self.log(f"✕ [{platform}] {url}\n   {msg[:300]}" + (f"\n   Tip: {hint}" if hint else ""))
             return False
+
+    STALL_SECONDS = 75
+
+    def run_with_watchdog(self, iid, ydl_opts, url, st, job_abort):
+        """Run yt-dlp in its own thread and keep the row alive: shows what it's doing + seconds elapsed,
+        and gives up (raises Stalled) if nothing at all happens for STALL_SECONDS."""
+        box = {}
+
+        def work():
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    box["info"] = ydl.extract_info(url, download=True)
+            except BaseException as e:  # noqa: BLE001 — handed back to the caller
+                box["err"] = e
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        started, shown = time.time(), None
+        while t.is_alive():
+            t.join(0.5)
+            if self.cancel_flag.is_set():
+                job_abort.set()
+                raise yt_dlp.utils.DownloadCancelled("Stopped by user")
+            quiet_for = time.time() - st["activity"]
+            if quiet_for > self.STALL_SECONDS:
+                job_abort.set()  # the abandoned attempt stops at its next step
+                raise Stalled(int(quiet_for), st["stage"])
+            if st["phase"] == "fetch":
+                text = f"{st['stage']}…  {int(time.time() - started)}s"
+                if quiet_for > 20:
+                    text += f"  (waiting for the site — gives up after {self.STALL_SECONDS}s)"
+                if text != shown:
+                    shown = text
+                    self.set_row(iid, status=text, busy=True)
+            elif shown is not None and quiet_for > 15:
+                text = f"Download paused — no data for {int(quiet_for)}s (gives up after {self.STALL_SECONDS}s)"
+                if text != shown:
+                    shown = text
+                    self.set_row(iid, status=text)
+        if "err" in box:
+            raise box["err"]
+        return box.get("info")
 
     def premiere_fix(self, iid, files):
         for n, fp in enumerate(files, 1):
