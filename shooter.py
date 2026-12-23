@@ -45,7 +45,7 @@ except ImportError as _e:
 
 APP_NAME = "Shooter"
 AUTHOR = "Happy Arora"
-VERSION = "2.13"
+VERSION = "2.14"
 CONFIG_FILE = Path.home() / ".shooter.json"
 OLD_CONFIG_FILE = Path.home() / ".multi_video_downloader.json"  # settings from v1 are carried over
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # hide ffmpeg console windows on Windows
@@ -810,6 +810,7 @@ class App(ctk.CTk):
         self.running = False
         self.cancel_flag = threading.Event()
         self.tools_ready = threading.Event()
+        self.bot_check_hit = False
         self.rows = {}
         self.total_jobs = 0
         self.build_ui()
@@ -945,7 +946,8 @@ class App(ctk.CTk):
 
         self._label(g, "Login cookies (Instagram / private)").grid(row=2, column=0, sticky="w")
         self.cookie_var = ctk.StringVar(value=self.cfg["cookies_browser"])
-        self._menu(g, self.cookie_var, ["None", "Firefox", "Chrome", "Edge", "Brave", "Opera", "Vivaldi"]) \
+        self._menu(g, self.cookie_var, ["None", "Firefox", "Chrome", "Edge", "Brave", "Opera", "Vivaldi"],
+                   command=self.on_cookie_browser) \
             .grid(row=3, column=0, sticky="ew", pady=(2, 8))
         self.cookie_file = self.cfg.get("cookies_file", "")
         self.cookie_btn = self._ghost(g, self._cookie_text(), self.pick_cookie_file, height=32)
@@ -1050,8 +1052,18 @@ class App(ctk.CTk):
     def _label(self, master, text):
         return ctk.CTkLabel(master, text=text, font=F(12), text_color=MUTED, anchor="w")
 
-    def _menu(self, master, var, values):
+    def on_cookie_browser(self, choice):
+        self.save_cfg()
+        if os.name == "nt" and choice in ("Chrome", "Edge", "Brave", "Opera", "Vivaldi"):
+            Dialog.ask(self, "Login cookies", "🍪", f"{choice} may not work on Windows",
+                       f"{choice} locks its saved logins on Windows (app-bound encryption), so Shooter usually "
+                       "can't read them.\n\nBest option: log in to YouTube / Instagram in Firefox and choose "
+                       "Firefox here. Or export a cookies.txt file with a browser extension and use "
+                       "“Use cookies.txt…”.", [("ok", "OK", True)])
+
+    def _menu(self, master, var, values, command=None):
         return ctk.CTkOptionMenu(master, variable=var, values=values, height=32, corner_radius=8, font=F(12),
+                                 command=command,
                                  fg_color=CARD_2, button_color=ACCENT, button_hover_color=ACCENT_HOVER,
                                  text_color=TEXT, dropdown_font=F(12), dynamic_resizing=False)
 
@@ -1416,12 +1428,16 @@ class App(ctk.CTk):
                 self.set_row(i, status="Waiting — TikTok downloads after the other links (needs VPN)")
         # Phase 1: Instagram & co. Instagram blocks most VPNs (HTTP 429), so VPN should be OFF here.
         if others:
-            if any(p == "Instagram" for _, _, p in others) and tiktok_reachable():
+            vpn_sensitive = sorted({("YouTube" if p.startswith("YouTube") else p) for _, _, p in others
+                                    if p == "Instagram" or p.startswith("YouTube")})
+            if vpn_sensitive and tiktok_reachable():
+                names = " and ".join(vpn_sensitive)
                 ans = self.ask_ui(
                     "Turn off VPN", "🔌", "Please turn OFF your VPN",
-                    "Instagram blocks most VPN connections (error 429).\n\n"
+                    f"{names} block most VPN connections (Instagram: error 429, YouTube: "
+                    "“Sign in to confirm you're not a bot”).\n\n"
                     + ("Shooter will download your other links first and ask you to turn the VPN "
-                       "back ON for TikTok at the end." if tiktok else "Turn the VPN off to download Instagram."),
+                       "back ON for TikTok at the end." if tiktok else f"Turn the VPN off to download {names}."),
                     [("keep", "Keep VPN on", False), ("go", "Continue", True)],
                     watch=(lambda: not tiktok_reachable(), "go", "Waiting for VPN to be turned off…"))
                 if ans is None:
@@ -1545,6 +1561,8 @@ class App(ctk.CTk):
             ydl_opts["cookiefile"] = o["cfile"]
         elif o["browser"] and o["browser"] != "None":
             ydl_opts["cookiesfrombrowser"] = (o["browser"].lower(),)
+        if o.get("yt_clients") and platform.startswith("YouTube"):
+            ydl_opts["extractor_args"] = {"youtube": {"player_client": list(o["yt_clients"])}}
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -1601,6 +1619,15 @@ class App(ctk.CTk):
                 if isinstance(res, str):
                     msg = res
             low = msg.lower()
+            if platform.startswith("YouTube") and "sign in to confirm" in low:
+                tries = [["android_vr", "tv", "web_safari"], ["mweb", "web_embedded", "ios"]]
+                step = o.get("yt_try", 0)
+                if step < len(tries):
+                    self.log(f"   ↳ YouTube bot check — trying another YouTube client ({step + 1}/{len(tries)})…")
+                    self.set_row(iid, status="YouTube bot check — retrying another way…", pct=0, state="downloading")
+                    return self.download_one(iid, url, platform, dict(o, yt_clients=tries[step], yt_try=step + 1),
+                                             attempt)
+                self.bot_check_hit = True
             if not o.get("safe") and ("file is empty" in low or "fragment" in low or "did not get any data" in low
                                       or "content too short" in low or "incomplete" in low):
                 self.log(f"   ↳ {platform}: download came back empty — retrying in safe mode (one piece at a time)")
@@ -1685,9 +1712,11 @@ class App(ctk.CTk):
                                                          "not available", "getaddrinfo", "blocked")):
             return "Turn ON your VPN (TikTok is blocked in India)"
         if "could not copy" in m and "cookie" in m:
-            return "Close the browser and retry, or use Firefox for cookies"
+            return "Chrome/Edge/Brave lock their cookies on Windows — use Firefox or a cookies.txt file"
         if "sign in to confirm" in m:
-            return "YouTube bot check — choose your browser under Login cookies"
+            return "YouTube bot check — turn OFF VPN, or log in with Firefox under Login cookies"
+        if "dpapi" in m or "decrypt" in m and "cookie" in m or "app-bound" in m:
+            return "Chrome/Edge/Brave lock their cookies on Windows — use Firefox or a cookies.txt file"
         if any(k in m for k in ("login", "cookies", "rate-limit", "private")):
             return "Login required — choose your browser under Login cookies"
         if "ffmpeg" in m or "ffprobe" in m:
@@ -1710,6 +1739,30 @@ class App(ctk.CTk):
         if n_fail:
             self.retry_btn.configure(text=f"↻  Retry ({n_fail})")
             self.retry_btn.pack(side="right", padx=(0, 8))
+        if getattr(self, "bot_check_hit", False):
+            self.bot_check_hit = False
+            using_ff = self.cookie_var.get() == "Firefox" or bool(self.cookie_file)
+            ans = Dialog.ask(
+                self, "YouTube sign-in", "🤖", "YouTube wants to check you're not a bot",
+                "YouTube blocked some downloads. Fix it in this order:\n\n"
+                "1.  Turn OFF your VPN — YouTube flags most VPNs.\n"
+                "2.  Log in to YouTube in Firefox, then choose Firefox under Login cookies.\n"
+                "     (Chrome, Edge and Brave lock their cookies on Windows, so they can't be used.)\n"
+                "3.  Wait 10–15 minutes if you downloaded a lot in a short time."
+                + ("\n\nFirefox login is already selected — make sure you are signed in to YouTube in Firefox."
+                   if using_ff else ""),
+                [("close", "Close", False)] + ([] if using_ff else [("ff", "Use Firefox login & retry", True)])
+                + ([("retry", "Retry now", True)] if using_ff else []))
+            if ans == "ff":
+                self.cookie_var.set("Firefox")
+                self.cookie_file = ""
+                self.cookie_btn.configure(text=self._cookie_text())
+                self.save_cfg()
+                self.after(300, self.retry_failed)
+                return
+            if ans == "retry":
+                self.after(300, self.retry_failed)
+                return
         if ok:
             ans = Dialog.ask(self, "Done", "✅", "Downloads complete",
                              f"{ok} of {total} video{'s' if total > 1 else ''} downloaded successfully.",

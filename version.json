@@ -1,14 +1,14 @@
 {
-  "version": "2.13",
-  "notes": "New Audio language option: download YouTube videos in any dubbed language they offer (Hindi, English, Spanish, Tamil...). Falls back to the original audio when that language isn't available.",
+  "version": "2.14",
+  "notes": "Fixes YouTube 'Sign in to confirm you're not a bot': Shooter retries with other YouTube clients, asks you to turn off VPN for YouTube, offers one-click Firefox login, and updates the download engine.",
   "min_runtime": 1,
-  "update_engine": false,
+  "update_engine": true,
   "installer_url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/ShooterSetup-Windows.zip",
   "files": [
     {
       "name": "shooter.py",
       "url": "https://raw.githubusercontent.com/mastkake/Shooter-updates/main/shooter.py",
-      "sha256": "bf3a3a5c201460724276e80072f73944a6f8452be52589d2f3b42cc58d15e55a"
+      "sha256": "1b3d9190a4989ae0a6257f4672a6ba625a289779c9abf8f2594a8d8eccec33da"
     },
     {
       "name": "launch.pyw",
